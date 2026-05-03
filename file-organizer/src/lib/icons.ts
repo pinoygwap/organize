@@ -20,6 +20,8 @@ const EXT_ICONS: Record<string, string> = {
   '7z': '🗜️', bz2: '🗜️',
   // Executables
   exe: '⚙️', msi: '⚙️', dmg: '⚙️', app: '⚙️', deb: '⚙️',
+  // Shortcuts
+  lnk: '🔗', url: '🔗',
 };
 
 export function iconForFile(ext: string): string {

@@ -991,6 +991,7 @@ name = "file-organizer"
 version = "0.1.0"
 dependencies = [
  "glob",
+ "regex",
  "serde",
  "serde_json",
  "sysinfo",

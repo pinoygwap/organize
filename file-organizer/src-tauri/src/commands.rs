@@ -1,3 +1,4 @@
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -21,6 +22,7 @@ pub struct FileEntry {
 pub struct SpecialDirs {
     pub home: String,
     pub desktop: String,
+    pub public_desktop: String,
     pub documents: String,
     pub downloads: String,
     pub pictures: String,
@@ -103,8 +105,13 @@ pub fn get_home_dir() -> String {
 #[tauri::command]
 pub fn get_special_dirs() -> SpecialDirs {
     let home = dirs_home();
+    // Public desktop: on Windows %PUBLIC%\Desktop, fallback to C:\Users\Public\Desktop
+    let public_desktop = std::env::var("PUBLIC")
+        .map(|p| join(&p, "Desktop"))
+        .unwrap_or_else(|_| "C:\\Users\\Public\\Desktop".to_string());
     SpecialDirs {
         desktop: join(&home, "Desktop"),
+        public_desktop,
         documents: join(&home, "Documents"),
         downloads: join(&home, "Downloads"),
         pictures: join(&home, "Pictures"),
@@ -204,7 +211,7 @@ fn default_rules() -> Vec<Rule> {
     vec![
         Rule {
             name: "Images".into(),
-            patterns: vec!["*.jpg".into(), "*.jpeg".into(), "*.png".into(), "*.gif".into(), "*.webp".into(), "*.svg".into(), "*.bmp".into(), "*.ico".into()],
+            patterns: vec!["*.jpg".into(), "*.jpeg".into(), "*.png".into(), "*.gif".into(), "*.webp".into(), "*.svg".into(), "*.bmp".into(), "*.ico".into(), "*.xcf".into()],
             destination: "Images".into(),
         },
         Rule {
@@ -224,7 +231,7 @@ fn default_rules() -> Vec<Rule> {
         },
         Rule {
             name: "Code".into(),
-            patterns: vec!["*.js".into(), "*.ts".into(), "*.tsx".into(), "*.jsx".into(), "*.py".into(), "*.rs".into(), "*.go".into(), "*.java".into(), "*.cpp".into(), "*.c".into(), "*.h".into(), "*.cs".into()],
+            patterns: vec!["*.js".into(), "*.ts".into(), "*.tsx".into(), "*.jsx".into(), "*.py".into(), "*.rs".into(), "*.go".into(), "*.java".into(), "*.cpp".into(), "*.c".into(), "*.h".into(), "*.cs".into(), "*.html".into(), "*.css".into(), "*.json".into(), "*.db".into(), "*.sql".into(), ".gitignore".into(), "*.env".into()],
             destination: "Code".into(),
         },
         Rule {
@@ -232,18 +239,56 @@ fn default_rules() -> Vec<Rule> {
             patterns: vec!["*.zip".into(), "*.tar".into(), "*.gz".into(), "*.rar".into(), "*.7z".into(), "*.bz2".into()],
             destination: "Archives".into(),
         },
+        Rule {
+            // Catches common productivity/utility apps by keyword — runs BEFORE Games.
+            name: "Applications".into(),
+            patterns: vec![
+                // Substring keywords
+                "regex:(?i)^.*(Browser|Workplace|Updater|Messenger|Antivirus|Installer|Firewall|VPN|Reader|Suite|Office|Driver|Service|Client|Setup|Compass|Storm|Charm|Community|Database|Manager|Monitor|Dashboard|Workspace|Platform|Terminal|Editor|Viewer|Convert|Downloader|Recorder|Scanner|Cleaner|Backup|Sync|Player|Codec|Runtime|Framework|Toolbox|Design|Photo|Builder|Maker|Creator|Page|Optimizer|Shortcut).*\\.(exe|lnk|url)$".into(),
+                // Short keywords needing word boundaries
+                "regex:(?i)^.*\\b(IDE|SDK)\\b.*\\.(exe|lnk|url)$".into(),
+                // Known single-word apps
+                "regex:(?i)^(Safari|Firefox|Brave|Discord|Slack|Skype|Spotify|Telegram|Signal|Notion|Figma|Postman|Insomnia|Obsidian|Stickies|Grammarly|Canva|Loom)\\.(exe|lnk|url)$".into(),
+                "regex:(?i)^Google Play.*\\.(exe|lnk|url)$".into(),
+                "*.msi".into(),
+            ],
+            destination: "Applications".into(),
+        },
+        Rule {
+            // Multi-word Title Case .exe/.lnk — starts with capital, has at least one space.
+            // Also catches unambiguous game formats (ROMs, disc images).
+            name: "Games".into(),
+            patterns: vec![
+                // Multi-word Title Case
+                "regex:^[A-Z][^.]*[ ][^.]+\\.(exe|lnk|url)$".into(),
+                // CamelCase single-word: MrPresident, TLauncher
+                "regex:^[A-Z][a-z]*[A-Z][a-zA-Z0-9]*\\.(exe|lnk|url)$".into(),
+                "*.iso".into(),
+                "*.rom".into(), "*.gba".into(), "*.nds".into(), "*.n64".into(), "*.z64".into(),
+                "*.sfc".into(), "*.nes".into(), "*.gb".into(), "*.gbc".into(),
+                "*.nsp".into(), "*.xci".into(),
+            ],
+            destination: "Games".into(),
+        },
     ]
 }
 
 #[tauri::command]
 pub fn load_rules(app: tauri::AppHandle) -> Vec<Rule> {
     let path = rules_path(&app);
+    let defaults = default_rules();
     if let Ok(data) = fs::read_to_string(&path) {
-        if let Ok(rules) = serde_json::from_str::<Vec<Rule>>(&data) {
+        if let Ok(mut rules) = serde_json::from_str::<Vec<Rule>>(&data) {
+            // Append any default rules that don't exist yet (e.g. newly added Games rule)
+            for default in &defaults {
+                if !rules.iter().any(|r| r.name == default.name) {
+                    rules.push(default.clone());
+                }
+            }
             return rules;
         }
     }
-    default_rules()
+    defaults
 }
 
 #[tauri::command]
@@ -257,9 +302,12 @@ pub fn save_rules(app: tauri::AppHandle, rules: Vec<Rule>) -> Result<(), String>
 }
 
 #[tauri::command]
-pub fn organize_folder(path: String, rules: Vec<Rule>) -> OrganizeResult {
+pub fn organize_folder(path: String, dest_root: Option<String>, rules: Vec<Rule>) -> OrganizeResult {
     let mut moved: Vec<MovedFile> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
+
+    // Use explicit dest_root if provided, otherwise create subfolders inside source dir
+    let dest_base = dest_root.as_deref().unwrap_or(&path);
 
     let dir = match fs::read_dir(&path) {
         Ok(d) => d,
@@ -280,18 +328,24 @@ pub fn organize_folder(path: String, rules: Vec<Rule>) -> OrganizeResult {
         // Find first matching rule
         let matched_dest = rules.iter().find_map(|rule| {
             for pattern in &rule.patterns {
-                // Build a glob pattern scoped to just the filename
-                if let Ok(g) = glob::Pattern::new(&pattern.to_lowercase()) {
-                    if g.matches(&file_name.to_lowercase()) {
-                        return Some(rule.destination.clone());
-                    }
+                let matches = if let Some(re_str) = pattern.strip_prefix("regex:") {
+                    // Case-sensitive regex match against the original filename
+                    Regex::new(re_str).map(|re| re.is_match(&file_name)).unwrap_or(false)
+                } else {
+                    // Glob match (case-insensitive)
+                    glob::Pattern::new(&pattern.to_lowercase())
+                        .map(|g| g.matches(&file_name.to_lowercase()))
+                        .unwrap_or(false)
+                };
+                if matches {
+                    return Some(rule.destination.clone());
                 }
             }
             None
         });
 
         if let Some(dest_folder) = matched_dest {
-            let dest_dir = Path::new(&path).join(&dest_folder);
+            let dest_dir = Path::new(dest_base).join(&dest_folder);
             if let Err(e) = fs::create_dir_all(&dest_dir) {
                 errors.push(format!("Cannot create {}: {}", dest_folder, e));
                 continue;

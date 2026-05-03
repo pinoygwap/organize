@@ -10,6 +10,7 @@ export interface FileEntry {
 export interface SpecialDirs {
   home: string;
   desktop: string;
+  public_desktop: string;
   documents: string;
   downloads: string;
   pictures: string;

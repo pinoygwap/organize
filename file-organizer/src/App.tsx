@@ -33,6 +33,7 @@ export default function App() {
   const [deleteConfirm, setDeleteConfirm] = useState<string[] | null>(null);
   const [organizePreview, setOrganizePreview] = useState<{ from: string; to: string }[] | null>(null);
   const [organizeErrors, setOrganizeErrors] = useState<string[]>([]);
+  const [organizeDestRoot, setOrganizeDestRoot] = useState<string | undefined>(undefined);
   const organizeRunning = useRef(false);
 
   // ── Keyboard shortcuts ──────────────────────────────────────────────────────
@@ -147,7 +148,17 @@ export default function App() {
   const handleOrganize = useCallback(async () => {
     if (!fs.currentPath || organizeRunning.current) return;
     try {
-      const preview = await previewOrganize(fs.currentPath);
+      // Public Desktop and similar system paths are read-only for subdirectory creation.
+      // Prompt the user to pick a destination root folder.
+      const isProtected = /[/\\]Public[/\\]/i.test(fs.currentPath);
+      let destRoot: string | undefined;
+      if (isProtected) {
+        const picked = await open({ directory: true, title: 'Choose destination folder for organised files…' });
+        if (!picked) return; // user cancelled
+        destRoot = typeof picked === 'string' ? picked : picked[0];
+      }
+      setOrganizeDestRoot(destRoot);
+      const preview = await previewOrganize(fs.currentPath, destRoot);
       setOrganizePreview(preview.moved);
       setOrganizeErrors(preview.errors);
     } catch (e) {
@@ -160,7 +171,7 @@ export default function App() {
     organizeRunning.current = true;
     setOrganizePreview(null);
     try {
-      const result = await organizeFolder(fs.currentPath);
+      const result = await organizeFolder(fs.currentPath, organizeDestRoot);
       fs.refresh();
       if (result.moved.length > 0) {
         toast.success(`Moved ${result.moved.length} file${result.moved.length > 1 ? 's' : ''} into subfolders`);

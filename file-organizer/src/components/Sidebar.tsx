@@ -13,6 +13,7 @@ interface SidebarProps {
 const SHORTCUT_ICONS: Record<string, React.ReactNode> = {
   home: <Home className="h-4 w-4" />,
   desktop: <HardDrive className="h-4 w-4" />,
+  public_desktop: <HardDrive className="h-4 w-4" />,
   documents: <FileText className="h-4 w-4" />,
   downloads: <Download className="h-4 w-4" />,
   pictures: <Image className="h-4 w-4" />,
@@ -28,6 +29,7 @@ export function Sidebar({ fs }: SidebarProps) {
     ? [
         { key: 'home', label: 'Home', path: specialDirs.home },
         { key: 'desktop', label: 'Desktop', path: specialDirs.desktop },
+        { key: 'public_desktop', label: 'Public Desktop', path: specialDirs.public_desktop },
         { key: 'documents', label: 'Documents', path: specialDirs.documents },
         { key: 'downloads', label: 'Downloads', path: specialDirs.downloads },
         { key: 'pictures', label: 'Pictures', path: specialDirs.pictures },
@@ -78,10 +80,11 @@ export function Sidebar({ fs }: SidebarProps) {
                       ? 'bg-accent text-accent-foreground'
                       : 'hover:bg-accent/50 text-foreground',
                   )}
+                  onClick={() => navigate(sc.path)}
                 >
                   <button
                     className="p-0.5 rounded hover:bg-accent"
-                    onClick={() => toggleExpand(sc.path)}
+                    onClick={(e) => { e.stopPropagation(); toggleExpand(sc.path); }}
                     aria-label={isExpanded ? 'Collapse' : 'Expand'}
                   >
                     <ChevronRight
@@ -92,10 +95,7 @@ export function Sidebar({ fs }: SidebarProps) {
                     />
                   </button>
                   <span className="text-muted-foreground">{SHORTCUT_ICONS[sc.key]}</span>
-                  <span
-                    className="flex-1 truncate"
-                    onClick={() => navigate(sc.path)}
-                  >
+                  <span className="flex-1 truncate">
                     {sc.label}
                   </span>
                 </div>
